@@ -328,6 +328,8 @@ router.delete("/admin/users/:id", verifyAdminToken, async (req: AuthenticatedReq
   try {
     await client.query("BEGIN");
     await client.query("DELETE FROM airtime_redemptions WHERE user_id=$1 OR user_id IN (SELECT id FROM users WHERE parent_user_id=$1)", [userId]);
+    // These claims point to coin_transactions with RESTRICT, so remove them before user cascades delete those transactions.
+    await client.query("DELETE FROM magic_question_claims WHERE user_id=$1 OR user_id IN (SELECT id FROM users WHERE parent_user_id=$1)", [userId]);
     const result = await client.query("DELETE FROM users WHERE id=$1 AND role='user' AND parent_user_id IS NULL RETURNING id,name,username", [userId]);
     if (!result.rows[0]) { await client.query("ROLLBACK"); return res.status(404).json({ success: false, message: "User not found." }); }
     await client.query("COMMIT");

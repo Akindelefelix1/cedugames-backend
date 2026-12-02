@@ -20,7 +20,7 @@ describe("player profile authorization", () => {
   beforeEach(() => {
     query.mockReset(); verify.mockReset();
     verify.mockReturnValue({ id: accountId, role: "user", ver: 3 });
-    query.mockResolvedValueOnce({ rows: [{ role: "user", token_version: 3, parent_user_id: null }] });
+    query.mockResolvedValueOnce({ rows: [{ role: "user", token_version: 3, parent_user_id: null, is_verified: true, is_active: true, require_player_email_verification: false }] });
   });
 
   it("uses the household account as the default player", async () => {
