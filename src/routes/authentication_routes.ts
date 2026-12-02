@@ -4,6 +4,7 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { OAuth2Client } from "google-auth-library";
 import { rateLimit } from "express-rate-limit";
+import { isDisposableEmail, isListLoaded, preload } from "@visulima/disposable-email-domains";
 import pool from "../config/database_connection";
 import { env } from "../config/env";
 import { comparePassword, hashPassword } from "../helpers/hashPassword";
@@ -18,6 +19,7 @@ import {
 } from "../schemas/authentication_schema";
 import { z } from "zod";
 
+const disposableEmailDomainsReady = preload().catch((error) => console.error("Disposable email domain list failed to load", error));
 const router = Router();
 const googleClient = new OAuth2Client(env.GOOGLE_CLIENT_ID || undefined);
 const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false });
@@ -35,6 +37,12 @@ const AccountAccessPolicySchema = z.object({
 });
 
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
+const validateNewAccountEmail = async (email: string) => {
+  await disposableEmailDomainsReady;
+  if (!isListLoaded()) return { status: 503 as const, message: "Email validation is temporarily unavailable. Please try again shortly." };
+  if (isDisposableEmail(email)) return { status: 400 as const, message: "Temporary email addresses are not allowed. Please use a different email address." };
+  return null;
+};
 const normalizePhone = (phone: string) => {
   const cleaned = phone.trim().replace(/[\s().-]/g, "");
   if (/^0\d{10}$/.test(cleaned)) return `+234${cleaned.slice(1)}`;
@@ -718,6 +726,8 @@ router.post("/user/register", sensitiveLimiter, async (req, res) => {
   const { name, password, age } = validation.data;
   const referralCode = validation.data.referralCode?.trim().toUpperCase();
   const email = normalizeEmail(validation.data.email);
+  const emailPolicyError = await validateNewAccountEmail(email);
+  if (emailPolicyError) return res.status(emailPolicyError.status).json({ success: false, message: emailPolicyError.message });
   const phone = normalizePhone(validation.data.phone);
   if (!/^\+?[1-9]\d{6,14}$/.test(phone)) return res.status(400).json({ success: false, message: "Enter a valid phone number." });
   const username = validation.data.username.trim().toLowerCase();
@@ -829,6 +839,11 @@ router.post("/google", sensitiveLimiter, async (req, res, next) => {
     const payload = ticket.getPayload();
     if (!payload?.email || !payload.email_verified) return res.status(400).json({ success: false, message: "Google email is not verified." });
     const email = normalizeEmail(payload.email);
+    const existingAccount = await pool.query("SELECT id FROM users WHERE lower(email)=$1 AND role='user' AND parent_user_id IS NULL", [email]);
+    if (!existingAccount.rowCount) {
+      const emailPolicyError = await validateNewAccountEmail(email);
+      if (emailPolicyError) return res.status(emailPolicyError.status).json({ success: false, message: emailPolicyError.message });
+    }
     const base = email.split("@")[0]!.replace(/[^a-z0-9_]/g, "").slice(0, 25) || "player";
     const username = `${base}_${crypto.randomUUID().slice(0, 8)}`;
     const result = await pool.query(

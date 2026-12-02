@@ -6,6 +6,7 @@ import { verifyPlayerToken, type AuthenticatedRequest } from "../middlewares/aut
 import { recordCoinTransaction } from "../services/coin_service";
 import { awardEligibleBadges } from "../services/badge_service";
 import { processMagicQuestionAnswer } from "../services/magic_question_service";
+import { cleanRichText } from "../helpers/htmlSanitizer";
 
 const router=Router();
 const attemptSchema=z.object({attemptId:z.string().uuid(),levelId:z.string().uuid(),questionIds:z.array(z.string().uuid()).max(500).default([]),answers:z.array(z.object({questionId:z.string().uuid(),optionId:z.string().uuid()})).max(500)});
@@ -133,7 +134,7 @@ router.post("/gameplay/review", verifyPlayerToken, async (req: AuthenticatedRequ
 		FROM questions q JOIN question_options o ON o.question_id=q.id AND o.is_correct=true
 		WHERE (q.level_id=$1 OR q.learning_level_id=$1) AND (cardinality($2::uuid[])=0 OR q.id=ANY($2::uuid[])) AND q.status='published' ORDER BY q.id`, [parsed.data.levelId,parsed.data.questionIds]);
 	return res.json({ success: true, breakdown: result.rows.map((question: Record<string, any>) => ({
-		questionId: question.question_id, questionText: question.question_text, explanation: question.explanation || "",
+		questionId: question.question_id, questionText: cleanRichText(String(question.question_text || "")), explanation: question.explanation || "",
 		correctOptionId: question.correct_option_id, selectedOptionId: answerMap.get(question.question_id) || null,
 		isCorrect: answerMap.get(question.question_id) === question.correct_option_id,
 	})) });
