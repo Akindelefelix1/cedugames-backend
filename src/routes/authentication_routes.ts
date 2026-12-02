@@ -156,7 +156,7 @@ router.get("/admin/users", verifyAdminToken, async (_req, res) => {
   try {
     const [result, totals] = await Promise.all([
       pool.query(
-        `SELECT u.id,u.name,u.username,u.email,u.age,u.profile_image_url,u.total_xp,u.coins_count,u.lives_remaining,u.is_verified,u.created_at,
+        `SELECT u.id,u.name,u.username,u.email,u.age,u.profile_image_url,u.total_xp,u.coins_count,u.lives_remaining,u.is_verified,u.is_active,u.created_at,
               (SELECT COUNT(*)::int FROM gameplay_attempts a WHERE a.user_id=u.id) attempts,
               COUNT(c.id)::int child_count,(u.coins_count+COALESCE(SUM(c.coins_count),0))::bigint household_coins_count
        FROM users u LEFT JOIN users c ON c.parent_user_id=u.id
@@ -190,7 +190,7 @@ router.get("/admin/users/:id", verifyAdminToken, async (req, res) => {
   try {
     const userResult = await pool.query(
       `SELECT id,name,username,email,age,role,profile_image_url,total_xp,coins_count,lives_remaining,
-       is_verified,is_oauth,created_at,updated_at
+       phone,is_verified,is_oauth,is_active,created_at,updated_at
        FROM users WHERE id=$1 AND role='user' AND parent_user_id IS NULL`,
       [userId],
     );
@@ -267,6 +267,79 @@ router.get("/admin/users/:id", verifyAdminToken, async (req, res) => {
   }
 });
 
+router.put("/admin/users/:id", verifyAdminToken, async (req: AuthenticatedRequest, res) => {
+  const userId = String(req.params.id || "");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId)) return res.status(400).json({ success: false, message: "Invalid user ID." });
+  const parsed = z.object({ name: z.string().trim().min(2).max(120), username: z.string().trim().min(3).max(40), email: z.string().trim().email().max(254), phone: z.string().trim().max(20).default(""), age: z.number().int().min(1).max(130) }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: parsed.error.issues[0]?.message || "Enter valid user details." });
+  const data = parsed.data;
+  const email = normalizeEmail(data.email);
+  const phone = data.phone ? normalizePhone(data.phone) : null;
+  if (phone && !/^\+?[1-9]\d{6,14}$/.test(phone)) return res.status(400).json({ success: false, message: "Enter a valid phone number." });
+  try {
+    const current = await pool.query("SELECT email,is_oauth FROM users WHERE id=$1 AND role='user' AND parent_user_id IS NULL", [userId]);
+    if (!current.rows[0]) return res.status(404).json({ success: false, message: "User not found." });
+    const emailChanged = normalizeEmail(current.rows[0].email) !== email;
+    if (emailChanged && current.rows[0].is_oauth) return res.status(400).json({ success: false, message: "Google account emails cannot be changed here." });
+    const result = await pool.query(
+      `UPDATE users SET name=$1,username=$2,email=$3,phone=$4,age=$5,
+       is_verified=CASE WHEN lower(email)<>$3 THEN false ELSE is_verified END,
+       token_version=CASE WHEN lower(email)<>$3 THEN token_version+1 ELSE token_version END,updated_at=NOW()
+       WHERE id=$6 AND role='user' AND parent_user_id IS NULL
+       RETURNING id,name,username,email,phone,age,is_verified,is_oauth,is_active,created_at,updated_at`,
+      [data.name, data.username.toLowerCase(), email, phone, data.age, userId],
+    );
+    if (emailChanged) await pool.query("DELETE FROM otps WHERE email=$1 AND purpose='register'", [current.rows[0].email]);
+    const actorId = req.user!.role === "super_admin" ? null : req.user!.id;
+    await logActivity({ eventType: "admin.user_updated", title: "User updated", description: `${result.rows[0].name}'s account details were updated`, actorId, actorName: req.user!.role === "super_admin" ? "Super Admin" : "Administrator", metadata: { userId } });
+    return res.json({ success: true, user: result.rows[0] });
+  } catch (error: any) {
+    if (error?.code === "23505") return res.status(409).json({ success: false, message: "That email, username, or phone number is already in use." });
+    console.error("Admin user update failed", { userId, error });
+    return res.status(500).json({ success: false, message: "User could not be updated." });
+  }
+});
+
+router.patch("/admin/users/:id/status", verifyAdminToken, async (req: AuthenticatedRequest, res) => {
+  const userId = String(req.params.id || "");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId)) return res.status(400).json({ success: false, message: "Invalid user ID." });
+  const parsed = z.object({ isActive: z.boolean() }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Choose a valid account status." });
+  try {
+    const result = await pool.query(
+      `UPDATE users SET is_active=$1,token_version=CASE WHEN is_active AND NOT $1 THEN token_version+1 ELSE token_version END,updated_at=NOW()
+       WHERE id=$2 AND role='user' AND parent_user_id IS NULL RETURNING id,name,is_active`,
+      [parsed.data.isActive, userId],
+    );
+    if (!result.rows[0]) return res.status(404).json({ success: false, message: "User not found." });
+    const actorId = req.user!.role === "super_admin" ? null : req.user!.id;
+    await logActivity({ eventType: parsed.data.isActive ? "admin.user_activated" : "admin.user_suspended", title: parsed.data.isActive ? "User activated" : "User suspended", description: `${result.rows[0].name}'s account was ${parsed.data.isActive ? "activated" : "suspended"}`, actorId, actorName: req.user!.role === "super_admin" ? "Super Admin" : "Administrator", metadata: { userId } });
+    return res.json({ success: true, user: result.rows[0] });
+  } catch (error) {
+    console.error("Admin user status update failed", { userId, error });
+    return res.status(500).json({ success: false, message: "User status could not be updated." });
+  }
+});
+
+router.delete("/admin/users/:id", verifyAdminToken, async (req: AuthenticatedRequest, res) => {
+  const userId = String(req.params.id || "");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId)) return res.status(400).json({ success: false, message: "Invalid user ID." });
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM airtime_redemptions WHERE user_id=$1 OR user_id IN (SELECT id FROM users WHERE parent_user_id=$1)", [userId]);
+    const result = await client.query("DELETE FROM users WHERE id=$1 AND role='user' AND parent_user_id IS NULL RETURNING id,name,username", [userId]);
+    if (!result.rows[0]) { await client.query("ROLLBACK"); return res.status(404).json({ success: false, message: "User not found." }); }
+    await client.query("COMMIT");
+    const actorId = req.user!.role === "super_admin" ? null : req.user!.id;
+    await logActivity({ eventType: "admin.user_deleted", title: "User deleted", description: `${result.rows[0].name}'s account was deleted`, actorId, actorName: req.user!.role === "super_admin" ? "Super Admin" : "Administrator", metadata: { userId, username: result.rows[0].username } });
+    return res.json({ success: true, message: "User and associated child profiles deleted." });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    console.error("Admin user deletion failed", { userId, error });
+    return res.status(500).json({ success: false, message: "User could not be deleted." });
+  } finally { client.release(); }
+});
 router.get("/admin/activities", verifyAdminToken, async (req, res) => {
   const parsedLimit = Number.parseInt(String(req.query.limit || "20"), 10);
   const parsedPage = Number.parseInt(String(req.query.page || "1"), 10);
@@ -812,7 +885,7 @@ router.post("/login", sensitiveLimiter, async (req, res) => {
   const phone = normalizePhone(identifier);
   try {
     const result = await pool.query(
-      `SELECT u.id,u.name,u.username,u.email,u.phone,u.password,u.role,u.is_verified,u.profile_image_url,u.token_version,
+      `SELECT u.id,u.name,u.username,u.email,u.phone,u.password,u.role,u.is_verified,u.is_active,u.profile_image_url,u.token_version,
               p.require_player_email_verification
        FROM users u CROSS JOIN account_access_policy p
        WHERE u.parent_user_id IS NULL AND (lower(u.email)=$1 OR u.phone=$2) AND p.id=1 LIMIT 1`,
@@ -821,6 +894,7 @@ router.post("/login", sensitiveLimiter, async (req, res) => {
     const user = result.rows[0];
     const matches = user?.password ? await comparePassword(validation.data.password, user.password) : false;
     if (!matches) return res.status(401).json({ success: false, message: "Invalid email or phone number or password." });
+    if (!user.is_active) return res.status(403).json({ success: false, code: "ACCOUNT_SUSPENDED", message: "This account has been suspended. Contact Cedu support for help." });
     if (user.require_player_email_verification && !user.is_verified) return res.status(403).json({ success: false, code: "EMAIL_NOT_VERIFIED", email: user.email, message: "Verify your email before signing in." });
     await logActivity({ eventType: "user.signed_in", title: "User signed in", description: `${user.name} signed in`, actorId: user.id, actorName: user.name });
     return res.json({ success: true, message: "Sign in successful.", token: signSession(user), user: { id: user.id, name: user.name, username: user.username, email: user.email, phone: user.phone, role: user.role, profile_image_url: user.profile_image_url } });
@@ -839,7 +913,8 @@ router.post("/google", sensitiveLimiter, async (req, res, next) => {
     const payload = ticket.getPayload();
     if (!payload?.email || !payload.email_verified) return res.status(400).json({ success: false, message: "Google email is not verified." });
     const email = normalizeEmail(payload.email);
-    const existingAccount = await pool.query("SELECT id FROM users WHERE lower(email)=$1 AND role='user' AND parent_user_id IS NULL", [email]);
+    const existingAccount = await pool.query("SELECT id,is_active FROM users WHERE lower(email)=$1 AND role='user' AND parent_user_id IS NULL", [email]);
+    if (existingAccount.rows[0] && !existingAccount.rows[0].is_active) return res.status(403).json({ success: false, code: "ACCOUNT_SUSPENDED", message: "This account has been suspended. Contact Cedu support for help." });
     if (!existingAccount.rowCount) {
       const emailPolicyError = await validateNewAccountEmail(email);
       if (emailPolicyError) return res.status(emailPolicyError.status).json({ success: false, message: emailPolicyError.message });

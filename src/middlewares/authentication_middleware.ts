@@ -13,12 +13,17 @@ export const verifyPlayerToken = async (req: AuthenticatedRequest, res: Response
   try {
     const decoded = jwt.verify(token, env.JWT_SECRET, { issuer: "cedugames-api", audience: "cedugames-client" }) as { id: string; role: "user" | "admin"; ver: number };
     const result = await pool.query(
-      `SELECT u.role,u.token_version,u.parent_user_id,u.is_verified,p.require_player_email_verification
+      `SELECT u.role,u.token_version,u.parent_user_id,u.is_verified,u.is_active,p.require_player_email_verification
        FROM users u CROSS JOIN account_access_policy p WHERE u.id=$1 AND p.id=1`,
       [decoded.id],
     );
     const user = result.rows[0];
-    if (!user || user.parent_user_id || user.role !== decoded.role || user.token_version !== decoded.ver) throw new Error("Session revoked");
+    if (!user || user.parent_user_id || user.role !== decoded.role) throw new Error("Session revoked");
+    if (decoded.role === "user" && !user.is_active) {
+      res.status(403).json({ success: false, code: "ACCOUNT_SUSPENDED", message: "This account has been suspended. Contact Cedu support for help." });
+      return;
+    }
+    if (user.token_version !== decoded.ver) throw new Error("Session revoked");
     if (decoded.role === "user" && user.require_player_email_verification && !user.is_verified) {
       res.status(403).json({ success: false, code: "EMAIL_NOT_VERIFIED", message: "Verify your email before using Cedu." });
       return;
