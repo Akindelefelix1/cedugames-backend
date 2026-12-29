@@ -8,6 +8,7 @@ import routes from "./routes/index";
 import pool from "./config/database_connection";
 import { env } from "./config/env";
 import { handleGlobalErrors } from "./middlewares/error_middleware";
+import { sessionRateLimitOptions } from "./middlewares/rate_limit";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -36,7 +37,7 @@ app.use(express.json({
 }));
 // Keep legacy local media readable while all new uploads are stored in Cloudinary.
 app.use("/uploads", express.static(path.resolve(process.cwd(), "uploads"), { fallthrough: false, maxAge: "7d" }));
-app.use(rateLimit({ windowMs: 15 * 60_000, limit: 300, standardHeaders: "draft-8", legacyHeaders: false }));
+app.use(rateLimit(sessionRateLimitOptions({ windowMs: 15 * 60_000, limit: 300, standardHeaders: "draft-8", legacyHeaders: false })));
 app.get("/health/live", (_req, res) => res.json({ status: "ok" }));
 app.get("/health/ready", async (_req, res) => {
   try { await pool.query("SELECT 1"); res.json({ status: "ready" }); }

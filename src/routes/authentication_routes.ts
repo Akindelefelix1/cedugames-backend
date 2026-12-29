@@ -4,6 +4,7 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { OAuth2Client } from "google-auth-library";
 import { rateLimit } from "express-rate-limit";
+import { sessionRateLimitOptions } from "../middlewares/rate_limit";
 import { isDisposableEmail, isListLoaded, preload } from "@visulima/disposable-email-domains";
 import pool from "../config/database_connection";
 import { env } from "../config/env";
@@ -22,8 +23,8 @@ import { z } from "zod";
 const disposableEmailDomainsReady = preload().catch((error) => console.error("Disposable email domain list failed to load", error));
 const router = Router();
 const googleClient = new OAuth2Client(env.GOOGLE_CLIENT_ID || undefined);
-const authLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false });
-const sensitiveLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 8, standardHeaders: "draft-8", legacyHeaders: false });
+const authLimiter = rateLimit(sessionRateLimitOptions({ windowMs: 15 * 60_000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false }));
+const sensitiveLimiter = rateLimit(sessionRateLimitOptions({ windowMs: 15 * 60_000, limit: 8, standardHeaders: "draft-8", legacyHeaders: false }));
 router.use(authLimiter);
 
 const AccountDeletionRequestSchema = z.object({
