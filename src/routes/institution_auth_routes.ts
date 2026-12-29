@@ -2,6 +2,7 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
 import { rateLimit } from "express-rate-limit";
+import { sessionRateLimitOptions } from "../middlewares/rate_limit";
 import multer from "multer";
 import { z } from "zod";
 import pool from "../config/database_connection";
@@ -14,7 +15,7 @@ import { InstitutionLoginSchema, InstitutionRegisterSchema } from "../schemas/in
 import { verifyInstitutionToken, type InstitutionRequest } from "../middlewares/institution_authentication_middleware";
 
 const router = Router();
-const sensitiveLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 8, standardHeaders: "draft-8", legacyHeaders: false });
+const sensitiveLimiter = rateLimit(sessionRateLimitOptions({ windowMs: 15 * 60_000, limit: 8, standardHeaders: "draft-8", legacyHeaders: false }));
 const imageTypes = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const logoUpload = multer({
   storage: multer.memoryStorage(),

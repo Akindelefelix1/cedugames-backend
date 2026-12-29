@@ -15,7 +15,7 @@ const sessionKey = (req: Request) => {
   return ipKeyGenerator(req.ip || "127.0.0.1");
 };
 
-export const sessionRateLimitOptions = (options: Omit<Options, "keyGenerator" | "handler">): Options => ({
+export const sessionRateLimitOptions = (options: Partial<Omit<Options, "keyGenerator" | "handler">>): Partial<Options> => ({
   ...options,
   keyGenerator: sessionKey,
   handler: (_req, res) => {
